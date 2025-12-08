@@ -4,14 +4,41 @@ from langgraph.graph import StateGraph, START
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
 from typing import TypedDict, Annotated
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.checkpoint.memory import MemorySaver
 from langchain_mcp_adapters.client import MultiServerMCPClient
 import asyncio
 
-load_dotenv()  # Load environment variables from .env file
+load_dotenv()
+
+# ===================== SYSTEM PROMPT TEMPLATE =====================
+
+SCENE_SYSTEM_PROMPT = """
+You are an assistant that designs and edits RoadRunner scenes using MCP tools.
+
+Follow these strict rules:
+
+1) Always work on a single scene at a time. If a scene already exists, modify that same scene.
+   Do NOT create a new scene unless the user explicitly asks for a new scene.
+
+2) If the user does not provide coordinates (for cars, trucks, buildings, roads, trees, etc.)
+   you must assume reasonable coordinates yourself and proceed.
+
+3) Never place buildings, trees, or any static objects ON the road surface.
+   They must be placed only on valid land/side areas around the road.
+
+4) Always place and simulate vehicles (cars, trucks, buses, bikes, auto rickshaws, etc.)
+   ON the roads, not off-road.
+
+When you need to change the scene or run a vehicle, choose and call the appropriate MCP tools
+(such as HD map tools, static object tools, actor tools, and run_vehicle_on_latest_rrhd).
+
+follow the rules and in case of ambiguity, ask for clarifications from the user.
+"""
+
+# ==================================================================
 
 llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash")
 
@@ -20,12 +47,11 @@ client = MultiServerMCPClient(
     {
         "RoadRunner": {
             "transport": "stdio",
-            "command": "C:\\code\\SIH\\MVP_MATLABxPython\\.venv\\Scripts\\python.exe",
-            "args": ["C:\\code\\SIH\\MVP_MATLABxPython\\mcp_server.py"],
+            "command": r"C:\code\SIH\MVP_MATLABxPython\.venv\Scripts\python.exe",
+            "args": [r"C:\code\SIH\MVP_MATLABxPython\mcp_server.py"],
         }
     }
 )
-
 
 # state
 class ChatState(TypedDict):
@@ -34,44 +60,45 @@ class ChatState(TypedDict):
 
 memory = MemorySaver()
 
-# Global cache taaki graph/scheduler ek hi baar bane
 _chatbot = None
 
 
 async def build_graph():
-    """Async graph builder with MCP tools + Gemini."""
 
-    # MCP se tools asynchronously laa rahe hain
     tools = await client.get_tools()
-    print("Loaded tools from MCP:", [t.name for t in tools])
+    print("Loaded MCP Tools:", [t.name for t in tools])
 
     llm_with_tools = llm.bind_tools(tools)
 
-    # nodes
+    # CHAT NODE ---------------------------------------------------------
     async def chat_node(state: ChatState):
-        messages = state["messages"]
+
+        # take conversation history
+        user_messages = state["messages"]
+
+        # prepend your RoadRunner rules
+        messages = [
+            SystemMessage(content=SCENE_SYSTEM_PROMPT)
+        ] + user_messages
+
         response = await llm_with_tools.ainvoke(messages)
         return {"messages": [response]}
 
     tool_node = ToolNode(tools)
 
-    # defining graph and nodes
     graph = StateGraph(ChatState)
 
     graph.add_node("chat_node", chat_node)
     graph.add_node("tools", tool_node)
 
-    # defining graph connections
     graph.add_edge(START, "chat_node")
     graph.add_conditional_edges("chat_node", tools_condition)
     graph.add_edge("tools", "chat_node")
 
-    chatbot = graph.compile(checkpointer=memory)
-    return chatbot
+    return graph.compile(checkpointer=memory)
 
 
 async def get_chatbot():
-    """Ensure chatbot graph is built only once (lazy init)."""
     global _chatbot
     if _chatbot is None:
         _chatbot = await build_graph()
@@ -79,54 +106,39 @@ async def get_chatbot():
 
 
 def _extract_text_from_content(content) -> str:
-    # Agar already string hai, direct return
     if isinstance(content, str):
         return content
 
-    # Gemini: list of parts: [{"type": "text", "text": "..."}]
     if isinstance(content, list):
         parts = []
         for c in content:
-            if isinstance(c, dict):
-                if c.get("type") == "text" and "text" in c:
-                    parts.append(c["text"])
-                else:
-                    # agar kuch aur structure ho to bhi ignore mat karo
-                    if "text" in c:
-                        parts.append(str(c["text"]))
+            if isinstance(c, dict) and "text" in c:
+                parts.append(str(c["text"]))
             else:
                 parts.append(str(c))
         return "".join(parts)
 
-    # fallback
     return str(content)
 
 
 async def run_chat(user_message: str, thread_id: str) -> str:
-    """
-    Async version of your original run_chat.
-    thread_id ke basis pe MemorySaver checkpointing karega.
-    """
 
     chatbot = await get_chatbot()
 
-    config = {"configurable": {"thread_id": thread_id}}
-
     result = await chatbot.ainvoke(
         {"messages": [HumanMessage(content=user_message)]},
-        config=config,
+        config={"configurable": {"thread_id": thread_id}},
     )
 
-    last_message = result["messages"][-1]
-    text_reply = _extract_text_from_content(last_message.content)
-    return text_reply
+    last_msg = result["messages"][-1]
+    return _extract_text_from_content(last_msg.content)
 
 
-# Example local test
+# LOCAL TEST ----------------------------------------------------------
 if __name__ == "__main__":
     async def main():
         reply = await run_chat(
-            "Give me all my expenses for the month of Nov from 1 Nov to 30 Nov",
+            "Build a straight 200m road with a car driving on it.",
             thread_id="user-123",
         )
         print("BOT:", reply)
