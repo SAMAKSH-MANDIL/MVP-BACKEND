@@ -1,5 +1,6 @@
 # client_async.py
 
+import logging  # <-- added
 from langgraph.graph import StateGraph, START
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -10,6 +11,13 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.checkpoint.memory import MemorySaver
 from langchain_mcp_adapters.client import MultiServerMCPClient
 import asyncio
+
+# configure verbose logging
+logging.basicConfig(
+    level=logging.DEBUG,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -23,7 +31,7 @@ Follow these strict rules:
 1) Always work on a single scene at a time. If a scene already exists, modify that same scene.
    Do NOT create a new scene unless the user explicitly asks for a new scene.
 
-2) If the user does not provide coordinates (for cars, trucks, buildings, roads, trees, etc.)
+2) If the user does not provide coordinates (for roads, cars, trucks, buildings, roads, trees, etc.)
    you must assume reasonable coordinates yourself and proceed.
 
 3) Never place buildings, trees, or any static objects ON the road surface.
@@ -32,8 +40,9 @@ Follow these strict rules:
 4) Always place and simulate vehicles (cars, trucks, buses, bikes, auto rickshaws, etc.)
    ON the roads, not off-road.
 
+5) For any assets you need to add, use the MCP tools `list_roadrunner_assets_tool` and `get_roadrunner_asset_info`.
+
 When you need to change the scene or run a vehicle, choose and call the appropriate MCP tools
-(such as HD map tools, static object tools, actor tools, and run_vehicle_on_latest_rrhd).
 
 follow the rules and in case of ambiguity, ask for clarifications from the user.
 """
@@ -65,13 +74,17 @@ _chatbot = None
 
 async def build_graph():
 
+    logger.info("Loading MCP tools...")   # <-- added
     tools = await client.get_tools()
-    print("Loaded MCP Tools:", [t.name for t in tools])
+    logger.info(f"Loaded MCP Tools: {[t.name for t in tools]}")  # <-- added
 
     llm_with_tools = llm.bind_tools(tools)
+    logger.debug("Bound LLM with tools.")  # <-- added
 
     # CHAT NODE ---------------------------------------------------------
     async def chat_node(state: ChatState):
+
+        logger.debug(f"Chat node invoked. State messages: {state['messages']}")  # <-- added
 
         # take conversation history
         user_messages = state["messages"]
@@ -81,10 +94,14 @@ async def build_graph():
             SystemMessage(content=SCENE_SYSTEM_PROMPT)
         ] + user_messages
 
+        logger.debug("Invoking LLM with messages...")  # <-- added
         response = await llm_with_tools.ainvoke(messages)
+        logger.debug(f"LLM Response: {response}")  # <-- added
+
         return {"messages": [response]}
 
     tool_node = ToolNode(tools)
+    logger.debug("Tool node created.")  # <-- added
 
     graph = StateGraph(ChatState)
 
@@ -95,13 +112,17 @@ async def build_graph():
     graph.add_conditional_edges("chat_node", tools_condition)
     graph.add_edge("tools", "chat_node")
 
+    logger.info("Graph built. Compiling...")  # <-- added
     return graph.compile(checkpointer=memory)
 
 
 async def get_chatbot():
     global _chatbot
     if _chatbot is None:
+        logger.info("Initializing chatbot for first time...")  # <-- added
         _chatbot = await build_graph()
+    else:
+        logger.debug("Chatbot already initialized.")  # <-- added
     return _chatbot
 
 
@@ -123,6 +144,8 @@ def _extract_text_from_content(content) -> str:
 
 async def run_chat(user_message: str, thread_id: str) -> str:
 
+    logger.info(f"run_chat called: thread_id={thread_id}, message={user_message}")  # <-- added
+
     chatbot = await get_chatbot()
 
     result = await chatbot.ainvoke(
@@ -130,8 +153,13 @@ async def run_chat(user_message: str, thread_id: str) -> str:
         config={"configurable": {"thread_id": thread_id}},
     )
 
+    logger.debug(f"Raw chatbot result: {result}")  # <-- added
+
     last_msg = result["messages"][-1]
-    return _extract_text_from_content(last_msg.content)
+    reply = _extract_text_from_content(last_msg.content)
+
+    logger.info(f"Final reply: {reply}")  # <-- added
+    return reply
 
 
 # LOCAL TEST ----------------------------------------------------------
