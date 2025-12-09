@@ -1,6 +1,5 @@
-# client_async.py
 
-import logging  # <-- added
+import logging   
 from langgraph.graph import StateGraph, START
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -12,7 +11,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langchain_mcp_adapters.client import MultiServerMCPClient
 import asyncio
 
-# configure verbose logging
+
 logging.basicConfig(
     level=logging.DEBUG,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -47,8 +46,6 @@ When you need to change the scene or run a vehicle, choose and call the appropri
 follow the rules and in case of ambiguity, ask for clarifications from the user.
 """
 
-# ==================================================================
-
 llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash")
 
 # MCP client
@@ -74,34 +71,32 @@ _chatbot = None
 
 async def build_graph():
 
-    logger.info("Loading MCP tools...")   # <-- added
+    logger.info("Loading MCP tools...")   
     tools = await client.get_tools()
-    logger.info(f"Loaded MCP Tools: {[t.name for t in tools]}")  # <-- added
+    logger.info(f"Loaded MCP Tools: {[t.name for t in tools]}") 
 
     llm_with_tools = llm.bind_tools(tools)
-    logger.debug("Bound LLM with tools.")  # <-- added
+    logger.debug("Bound LLM with tools.") 
 
-    # CHAT NODE ---------------------------------------------------------
     async def chat_node(state: ChatState):
 
-        logger.debug(f"Chat node invoked. State messages: {state['messages']}")  # <-- added
+        logger.debug(f"Chat node invoked. State messages: {state['messages']}")   
 
-        # take conversation history
+    
         user_messages = state["messages"]
 
-        # prepend your RoadRunner rules
         messages = [
             SystemMessage(content=SCENE_SYSTEM_PROMPT)
         ] + user_messages
 
-        logger.debug("Invoking LLM with messages...")  # <-- added
+        logger.debug("Invoking LLM with messages...")   
         response = await llm_with_tools.ainvoke(messages)
-        logger.debug(f"LLM Response: {response}")  # <-- added
+        logger.debug(f"LLM Response: {response}")   
 
         return {"messages": [response]}
 
     tool_node = ToolNode(tools)
-    logger.debug("Tool node created.")  # <-- added
+    logger.debug("Tool node created.")   
 
     graph = StateGraph(ChatState)
 
@@ -112,17 +107,17 @@ async def build_graph():
     graph.add_conditional_edges("chat_node", tools_condition)
     graph.add_edge("tools", "chat_node")
 
-    logger.info("Graph built. Compiling...")  # <-- added
+    logger.info("Graph built. Compiling...")   
     return graph.compile(checkpointer=memory)
 
 
 async def get_chatbot():
     global _chatbot
     if _chatbot is None:
-        logger.info("Initializing chatbot for first time...")  # <-- added
+        logger.info("Initializing chatbot for first time...")   
         _chatbot = await build_graph()
     else:
-        logger.debug("Chatbot already initialized.")  # <-- added
+        logger.debug("Chatbot already initialized.")   
     return _chatbot
 
 
@@ -144,7 +139,7 @@ def _extract_text_from_content(content) -> str:
 
 async def run_chat(user_message: str, thread_id: str) -> str:
 
-    logger.info(f"run_chat called: thread_id={thread_id}, message={user_message}")  # <-- added
+    logger.info(f"run_chat called: thread_id={thread_id}, message={user_message}")   
 
     chatbot = await get_chatbot()
 
@@ -153,16 +148,15 @@ async def run_chat(user_message: str, thread_id: str) -> str:
         config={"configurable": {"thread_id": thread_id}},
     )
 
-    logger.debug(f"Raw chatbot result: {result}")  # <-- added
+    logger.debug(f"Raw chatbot result: {result}")   
 
     last_msg = result["messages"][-1]
     reply = _extract_text_from_content(last_msg.content)
 
-    logger.info(f"Final reply: {reply}")  # <-- added
+    logger.info(f"Final reply: {reply}")   
     return reply
 
 
-# LOCAL TEST ----------------------------------------------------------
 if __name__ == "__main__":
     async def main():
         reply = await run_chat(
